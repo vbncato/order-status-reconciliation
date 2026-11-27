@@ -1,0 +1,11 @@
+{
+  "_comment": "Synthetic carrier fixtures for the local simulator. Keys are tracking IDs. 'status' is the carrier's own vocabulary. 'behavior' overrides the normal response. 'delay_ms' delays a normal response.",
+  "TRK-001": { "status": "IN_TRANSIT", "note": "store 'shipped' -> MATCH" },
+  "TRK-002": { "status": "DELIVERED", "note": "store 'shipped' -> MISMATCH" },
+  "TRK-003": { "status": "OUT_FOR_DELIVERY", "delay_ms": 1500, "note": "slow but within the n8n timeout; used for the parallel duplicate race" },
+  "TRK-004": { "status": "PICKED_UP", "note": "target of the injected timeout fault; normal answer after recovery" },
+  "TRK-005": { "status": "IN_TRANSIT", "behavior": "http_500", "note": "carrier returns HTTP 500" },
+  "TRK-006": { "status": "IN_TRANSIT", "behavior": "malformed", "note": "carrier returns HTTP 200 with an HTML body" },
+  "TRK-007": { "status": "TELEPORTED", "note": "unknown carrier status -> CARRIER_ERROR, never MATCH" },
+  "TRK-008": { "status": "SHIPMENT_CANCELLED", "note": "store 'cancelled' -> MATCH" }
+}

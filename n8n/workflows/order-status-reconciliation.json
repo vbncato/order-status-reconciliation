@@ -1,0 +1,980 @@
+{
+  "id": "OrderRecon000001",
+  "name": "Order status reconciliation",
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "order-status-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e95679a5-3a48-5cd3-b2f3-f5abeddd680f",
+      "name": "Store webhook (POST)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "8d0a6c0e-3c55-4a43-9a52-0d9b1d7c0001"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate the store event and map store_status onto the shared status model.\n// Unknown statuses are rejected here; they are never treated as a match.\nconst STORE_STATUS_MAP = {\n  pending: 'processing',\n  processing: 'processing',\n  shipped: 'shipped',\n  delivered: 'delivered',\n  cancelled: 'cancelled',\n  returned: 'returned',\n};\nconst ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;\n\nconst body = $input.first().json.body;\nconst errors = [];\nlet event = null;\n\nif (body === null || typeof body !== 'object' || Array.isArray(body)) {\n  errors.push('Request body must be a JSON object');\n} else {\n  for (const field of ['event_id', 'order_id', 'tracking_id']) {\n    const v = body[field];\n    if (typeof v !== 'string' || !ID_PATTERN.test(v)) {\n      errors.push(`${field} is required: 1-64 characters from [A-Za-z0-9._:-]`);\n    }\n  }\n  const raw = typeof body.store_status === 'string' ? body.store_status.trim().toLowerCase() : null;\n  if (raw === null) {\n    errors.push('store_status is required and must be a string');\n  } else if (!Object.hasOwn(STORE_STATUS_MAP, raw)) {\n    errors.push(`store_status \"${body.store_status}\" is not one of: ${Object.keys(STORE_STATUS_MAP).join(', ')}`);\n  }\n  if (errors.length === 0) {\n    event = {\n      event_id: body.event_id,\n      order_id: body.order_id,\n      tracking_id: body.tracking_id,\n      store_status_raw: raw,\n      store_status: STORE_STATUS_MAP[raw],\n      n8n_execution_id: String($execution.id),\n    };\n  }\n}\n\nconst eventId = body && typeof body === 'object' && typeof body.event_id === 'string' ? body.event_id : null;\nreturn [{ json: { valid: errors.length === 0, errors, event, event_id: eventId } }];\n"
+      },
+      "id": "dcafd5b4-8089-5aa7-8fff-4f94356ccf7c",
+      "name": "Validate & normalize event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "28d1d8b6-7a23-5258-83f0-96646b166936",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "70ed19e0-6c75-5d8a-937d-81f6c017c798",
+      "name": "Event valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { outcome: 'INVALID_EVENT', http_status: 400, event_id: $json.event_id, message: 'Event rejected by validation. The carrier was not called and nothing was stored.', retryable: false, errors: $json.errors, result: null } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "de01c79d-57f7-5d21-8967-1b4004ef472c",
+      "name": "Respond 400 INVALID_EVENT",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        660,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT recon.find_event($1::jsonb) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify($json.event) ] }}"
+        }
+      },
+      "id": "a4cb4856-cbc8-5a64-8a85-e627f67f2578",
+      "name": "Look up event_id in PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ReconPostgres001",
+          "name": "Recon Postgres (demo)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "f0e1bcde-ad16-5c79-88f8-d1a70c58e33f",
+                    "leftValue": "={{ $json.r.status }}",
+                    "rightValue": "new",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "new"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "f96de9bf-446e-57bf-8842-ac4264481e60",
+                    "leftValue": "={{ $json.r.status }}",
+                    "rightValue": "duplicate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "duplicate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "bf1613a5-5536-5113-ad09-5a3590be16b0",
+                    "leftValue": "={{ $json.r.status }}",
+                    "rightValue": "conflict",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "conflict"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a580f37a-64e3-52b1-87b2-21b72a3ead24",
+      "name": "Already processed?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://carrier-api:8000/v1/shipments/{{ encodeURIComponent($('Validate & normalize event').first().json.event.tracking_id) }}",
+        "options": {
+          "timeout": 3000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "a2d8803c-2cf9-5008-b4db-b1265a396d46",
+      "name": "Carrier API: GET shipment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1100,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The HTTP node failed before any carrier answer: a timeout or a connection problem.\n// The error item looks like { error: { message: 'timeout of 3000ms exceeded', name: 'AxiosError', code?, stack } }.\nconst event = $('Validate & normalize event').first().json.event;\nconst err = $input.first().json.error ?? {};\nconst message = String(err.message ?? err.description ?? 'unknown transport error');\nconst code = String(err.code ?? '');\nconst isTimeout = /timeout|timed out/i.test(message) || ['ETIMEDOUT', 'ECONNABORTED', 'ESOCKETTIMEDOUT'].includes(code);\nreturn [{\n  json: {\n    failure: {\n      ...event,\n      outcome: isTimeout ? 'CARRIER_TIMEOUT' : 'CARRIER_ERROR',\n      http_status: isTimeout ? 504 : 502,\n      detail: isTimeout\n        ? `Carrier did not answer within 3000 ms (${message})`\n        : `Carrier request failed: ${message}${code ? ' [' + code + ']' : ''}`.slice(0, 300),\n    },\n  },\n}];\n"
+      },
+      "id": "04299873-7a11-5c40-b5fd-f3dcef432819",
+      "name": "Classify transport failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check the carrier answer, map the carrier status onto the shared model and compare.\n// Anything unexpected (non-200, non-JSON, missing or unknown status) becomes CARRIER_ERROR.\nconst CARRIER_STATUS_MAP = {\n  LABEL_CREATED: 'processing',\n  PICKED_UP: 'shipped',\n  IN_TRANSIT: 'shipped',\n  OUT_FOR_DELIVERY: 'shipped',\n  DELIVERED: 'delivered',\n  RETURNED_TO_SENDER: 'returned',\n  SHIPMENT_CANCELLED: 'cancelled',\n};\nconst event = $('Validate & normalize event').first().json.event;\nconst res = $input.first().json;\nconst rawBody = res.body ?? res.data ?? '';\n\nconst carrierError = (detail) => [{\n  json: { usable: false, failure: { ...event, outcome: 'CARRIER_ERROR', http_status: 502, detail } },\n}];\n\nif (res.statusCode !== 200) {\n  const text = typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody);\n  return carrierError(`Carrier answered HTTP ${res.statusCode}: ${text.slice(0, 200)}`);\n}\nlet payload;\ntry {\n  payload = typeof rawBody === 'string' ? JSON.parse(rawBody) : rawBody;\n} catch (e) {\n  return carrierError('Carrier answered HTTP 200 but the body is not valid JSON');\n}\nif (!payload || typeof payload.status !== 'string') {\n  return carrierError('Carrier response has no \"status\" field');\n}\nif (payload.tracking_id !== event.tracking_id) {\n  return carrierError(`Carrier answered for tracking_id \"${payload.tracking_id}\", expected \"${event.tracking_id}\"`);\n}\nconst key = payload.status.trim().toUpperCase();\nif (!Object.hasOwn(CARRIER_STATUS_MAP, key)) {\n  return carrierError(`Unknown carrier status \"${payload.status}\"; refusing to compare`);\n}\nconst carrierStatus = CARRIER_STATUS_MAP[key];\nreturn [{\n  json: {\n    usable: true,\n    record: {\n      ...event,\n      carrier_status_raw: payload.status,\n      carrier_status: carrierStatus,\n      outcome: event.store_status === carrierStatus ? 'MATCH' : 'MISMATCH',\n    },\n  },\n}];\n"
+      },
+      "id": "54486767-85c4-5bcf-8e0f-411ace1e1688",
+      "name": "Normalize & compare statuses",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "74a2294f-f106-58da-bb24-5b7fad3aa6cb",
+              "leftValue": "={{ $json.usable }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d0b1c0e4-e315-5f3e-9a27-512a1fee00f3",
+      "name": "Carrier answer usable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fa5d4650-a59d-5370-a937-0ff81fe35c9d",
+              "leftValue": "={{ $json.record.outcome }}",
+              "rightValue": "MATCH",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cf6249d1-417a-5bea-9cc6-4bf030141c4d",
+      "name": "Statuses match?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT recon.record_reconciliation($1::jsonb) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify($json.record) ] }}"
+        }
+      },
+      "id": "eed28316-c578-50c8-b4a0-578b08efb1f4",
+      "name": "Save MATCH (no alert)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ReconPostgres001",
+          "name": "Recon Postgres (demo)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT recon.record_reconciliation($1::jsonb) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify($json.record) ] }}"
+        }
+      },
+      "id": "9c13b645-df4b-5ac1-b44b-041c1a5520db",
+      "name": "Save MISMATCH + operator alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ReconPostgres001",
+          "name": "Recon Postgres (demo)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "e3fadfc5-38b0-5c53-b2da-229b3d3b7805",
+                    "leftValue": "={{ $json.r.status }}",
+                    "rightValue": "inserted",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "inserted"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "5b85af73-fdfc-5d14-af37-b0d7dca9faaf",
+                    "leftValue": "={{ $json.r.status }}",
+                    "rightValue": "duplicate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "duplicate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "55264f06-441e-567f-bd04-0ab9212f46a2",
+                    "leftValue": "={{ $json.r.status }}",
+                    "rightValue": "conflict",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "conflict"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "da4bfdab-67be-59d1-ad93-50418ab61ad1",
+      "name": "Stored, or lost a race?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { outcome: $json.r.original.outcome, http_status: 200, event_id: $json.r.original.event_id, message: $json.r.original.outcome === 'MISMATCH' ? `Statuses differ (store: ${$json.r.original.store_status.normalized}, carrier: ${$json.r.original.carrier_status.normalized}). Operator alert #${$json.r.original.alert.alert_id} recorded.` : 'Statuses match. Result stored; no alert needed.', retryable: false, result: $json.r.original } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "98b0f4a7-e2ae-5bd4-adfc-935d0e2819de",
+      "name": "Respond 200 MATCH / MISMATCH",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2460,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { outcome: 'DUPLICATE', http_status: 200, event_id: $json.r.original.event_id, message: 'Event already processed. Returning the original result; no new alert was created.', retryable: false, original_outcome: $json.r.original.outcome, result: $json.r.original } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "843885ae-5fee-5f6b-ab76-ce0d6457ff53",
+      "name": "Respond 200 DUPLICATE",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { outcome: 'CONFLICT', http_status: 409, event_id: $json.r.original.event_id, message: 'This event_id was already processed with different data. The original result is kept.', retryable: false, conflicting_fields: $json.r.conflicting_fields, received: { order_id: $('Validate & normalize event').first().json.event.order_id, tracking_id: $('Validate & normalize event').first().json.event.tracking_id, store_status: $('Validate & normalize event').first().json.event.store_status_raw }, result: $json.r.original } }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "id": "43faff33-0604-59fa-9cca-d904ba2af266",
+      "name": "Respond 409 CONFLICT",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2460,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jsonb_build_object('failure', recon.record_carrier_failure($1::jsonb), 'event', $1::jsonb) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify($json.failure) ] }}"
+        }
+      },
+      "id": "7df678eb-17bc-56f3-8835-6b4de95ef6e7",
+      "name": "Log carrier failure",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1760,
+        620
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ReconPostgres001",
+          "name": "Recon Postgres (demo)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "8ec05a23-52d2-5b15-9bf0-7dd7b4af160a",
+                    "leftValue": "={{ $json.r.event.outcome }}",
+                    "rightValue": "CARRIER_TIMEOUT",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CARRIER_TIMEOUT"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "63472764-4310-5feb-8913-48f68ddd9b0c",
+                    "leftValue": "={{ $json.r.event.outcome }}",
+                    "rightValue": "CARRIER_ERROR",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CARRIER_ERROR"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e98a6d21-5fc4-5b57-a9ab-787a85488b45",
+      "name": "Timeout or error?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1980,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { outcome: $json.r.event.outcome, http_status: $json.r.event.http_status, event_id: $json.r.event.event_id, message: 'Carrier did not answer in time. No result or alert was stored; re-deliver the same event to retry.', retryable: true, error: { detail: $json.r.event.detail, failure_id: $json.r.failure.failure_id, logged_at: $json.r.failure.created_at }, result: null } }}",
+        "options": {
+          "responseCode": 504
+        }
+      },
+      "id": "4629ed19-62c4-507c-89aa-236e1775bb4b",
+      "name": "Respond 504 CARRIER_TIMEOUT",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2460,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { outcome: $json.r.event.outcome, http_status: $json.r.event.http_status, event_id: $json.r.event.event_id, message: 'Carrier returned an error or an unusable answer. No result or alert was stored; re-deliver the same event to retry.', retryable: true, error: { detail: $json.r.event.detail, failure_id: $json.r.failure.failure_id, logged_at: $json.r.failure.created_at }, result: null } }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "3553c3a1-2b27-590b-9f0c-db3c2175f571",
+      "name": "Respond 502 CARRIER_ERROR",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2460,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { outcome: 'STORAGE_UNAVAILABLE', http_status: 503, event_id: $('Validate & normalize event').first().json.event_id, message: 'Database call failed; the outcome is not confirmed. Re-deliver the same event to retry.', retryable: true, error: { detail: String($json.error?.message ?? $json.message ?? 'database error').slice(0, 300) }, result: null } }}",
+        "options": {
+          "responseCode": 503
+        }
+      },
+      "id": "8aa00047-ebb9-5451-9a90-673044620365",
+      "name": "Respond 503 STORAGE_UNAVAILABLE",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2460,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Store event in\nPOST /webhook/order-status-events\n\nValidation + store status mapping (Code). Invalid events get **400** and never reach the carrier.\n\nThen PostgreSQL is asked whether this `event_id` was already reconciled: **DUPLICATE** (200, original result) or **CONFLICT** (409, original kept) skip the carrier.",
+        "width": 900,
+        "height": 240,
+        "color": 7
+      },
+      "id": "8c6ba8ce-f079-52ea-86b7-1693b4e33871",
+      "name": "Note: entry",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Ask the carrier\nHTTP GET to the local simulator, **timeout 3000 ms**, no retries.\nError output = transport failure (timeout / connection).\nNon-200, non-JSON or unknown status = **CARRIER_ERROR**.\nUnknown statuses are never treated as a match.",
+        "width": 640,
+        "height": 240,
+        "color": 5
+      },
+      "id": "a499071a-d382-502e-bc96-ad3e42732e47",
+      "name": "Note: carrier",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Store atomically\n`recon.record_reconciliation()` = one transaction: result row + (for MISMATCH) the operator alert row.\n`UNIQUE(event_id)` in PostgreSQL decides races: the loser gets duplicate/conflict against the first completed result.",
+        "width": 640,
+        "height": 220,
+        "color": 4
+      },
+      "id": "99e7d3d0-a78e-55f2-9227-4a4a04c47c0a",
+      "name": "Note: storage",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1720,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Failures stay retryable\nTimeouts (504) and carrier errors (502) are logged in `recon.carrier_failures` only. No result and no alert is stored, so the same event can be re-delivered after the carrier recovers.\nAny database error answers **503**.",
+        "width": 860,
+        "height": 200,
+        "color": 3
+      },
+      "id": "7b0fa27a-c370-50a7-b808-34e2c595fdeb",
+      "name": "Note: failures",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        780
+      ]
+    }
+  ],
+  "connections": {
+    "Store webhook (POST)": {
+      "main": [
+        [
+          {
+            "node": "Validate & normalize event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & normalize event": {
+      "main": [
+        [
+          {
+            "node": "Event valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Event valid?": {
+      "main": [
+        [
+          {
+            "node": "Look up event_id in PostgreSQL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 INVALID_EVENT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up event_id in PostgreSQL": {
+      "main": [
+        [
+          {
+            "node": "Already processed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 503 STORAGE_UNAVAILABLE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already processed?": {
+      "main": [
+        [
+          {
+            "node": "Carrier API: GET shipment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 DUPLICATE",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 409 CONFLICT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Carrier API: GET shipment": {
+      "main": [
+        [
+          {
+            "node": "Normalize & compare statuses",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classify transport failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & compare statuses": {
+      "main": [
+        [
+          {
+            "node": "Carrier answer usable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Carrier answer usable?": {
+      "main": [
+        [
+          {
+            "node": "Statuses match?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log carrier failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify transport failure": {
+      "main": [
+        [
+          {
+            "node": "Log carrier failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Statuses match?": {
+      "main": [
+        [
+          {
+            "node": "Save MATCH (no alert)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save MISMATCH + operator alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save MATCH (no alert)": {
+      "main": [
+        [
+          {
+            "node": "Stored, or lost a race?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 503 STORAGE_UNAVAILABLE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save MISMATCH + operator alert": {
+      "main": [
+        [
+          {
+            "node": "Stored, or lost a race?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 503 STORAGE_UNAVAILABLE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stored, or lost a race?": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 MATCH / MISMATCH",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 DUPLICATE",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 409 CONFLICT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log carrier failure": {
+      "main": [
+        [
+          {
+            "node": "Timeout or error?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 503 STORAGE_UNAVAILABLE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Timeout or error?": {
+      "main": [
+        [
+          {
+            "node": "Respond 504 CARRIER_TIMEOUT",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 CARRIER_ERROR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "UTC"
+  },
+  "pinData": {},
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}
